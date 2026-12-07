@@ -13,6 +13,8 @@ import storage
 def app_dir(tmp_path, monkeypatch):
     """실제 홈 폴더 대신 임시 폴더를 쓴다."""
     monkeypatch.setattr(storage, "APP_DIR", tmp_path / "app")
+    monkeypatch.setattr(api, "_PLANS", {})
+    monkeypatch.setattr(api, "_PLAN_FAILED", {})
     return tmp_path / "app"
 
 
@@ -74,10 +76,15 @@ def make_account(tmp_path, expires_in=3600, extra=None):
     return {"name": "개인", "dir": str(cfg)}, cfg / ".credentials.json"
 
 
-def fake_http(monkeypatch, handler):
+def fake_http(monkeypatch, handler, profile=None):
+    """profile: 요금제 조회 응답(없으면 실패시켜 파일 값으로 떨어지게). 이 호출은 calls 에 넣지 않는다."""
     calls = []
 
     def _http(url, token=None, body=None):
+        if url == api.PROFILE_URL:
+            if profile is None:
+                raise http_error(404)
+            return profile
         calls.append((url, token))
         return handler(url, token, body)
 
@@ -126,6 +133,34 @@ def test_fetch_expired_token_without_refresh_permission(tmp_path, monkeypatch):
     r = api.fetch_account(acc, allow_refresh=False)
     assert "만료" in r["error"] and calls == [] and cred.read_text(encoding="utf-8") == before
     assert "limits" not in r
+
+
+def test_plan_from_server_once_per_start(tmp_path, monkeypatch):
+    """요금제는 로그인 당시 값(파일)보다 서버 프로필을 따르고, 켜져 있는 동안은 다시 묻지 않는다."""
+    acc, _ = make_account(tmp_path)  # 파일에는 max
+    fake_http(monkeypatch, lambda *a: USAGE, profile={"organization": {"organization_type": "claude_pro"}})
+    assert api.fetch_account(acc)["plan"] == "PRO"
+    fake_http(monkeypatch, lambda *a: USAGE, profile={"organization": {"organization_type": "claude_max"}})
+    assert api.fetch_account(acc)["plan"] == "PRO"
+    monkeypatch.setattr(api, "_PLANS", {})  # 위젯을 다시 켜면 새로 받는다
+    assert api.fetch_account(acc)["plan"] == "MAX"
+
+
+def test_plan_failure_keeps_old_value_and_waits(tmp_path, monkeypatch):
+    """받기에 실패하면 파일 값을 쓰고, 1시간 동안은 다시 묻지 않는다."""
+    acc, _ = make_account(tmp_path)
+    asked = []
+
+    def _http(url, token=None, body=None):
+        if url == api.PROFILE_URL:
+            asked.append(url)
+            raise http_error(500)
+        return USAGE
+
+    monkeypatch.setattr(api, "_http", _http)
+    assert api.fetch_account(acc)["plan"] == "MAX"
+    assert api.fetch_account(acc)["plan"] == "MAX"
+    assert len(asked) == 1
 
 
 def test_fetch_401_uses_token_refreshed_by_another_process(tmp_path, monkeypatch):

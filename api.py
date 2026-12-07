@@ -11,6 +11,7 @@ import core
 from storage import log
 
 USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+PROFILE_URL = "https://api.anthropic.com/api/oauth/profile"
 TOKEN_URL = "https://platform.claude.com/v1/oauth/token"
 CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"  # Claude Code 공개 OAuth client id
 BETA = "oauth-2025-04-20"
@@ -64,6 +65,34 @@ def _refresh_token(cred_path, used_token):
     return latest["accessToken"]
 
 
+PLAN_RETRY = 3600       # 받기에 실패하면 1시간 뒤에 다시 시도
+_PLANS = {}             # 자격 증명 경로 → 서버에서 받은 요금제 (위젯을 켤 때마다 새로 받는다)
+_PLAN_FAILED = {}       # 자격 증명 경로 → 마지막 실패 시각
+
+
+def _plan(cred_path, token, oauth):
+    """현재 요금제. 자격 증명 파일의 subscriptionType 은 로그인 당시 값이라
+    요금제를 바꾸면 틀려지므로, 위젯을 켠 뒤 처음 한 번 서버 프로필에서 받아 기억한다.
+    받을 수 없으면 파일 값을 쓰고 1시간 뒤에 다시 시도한다."""
+    key = str(cred_path)
+    if key in _PLANS:
+        return _PLANS[key]
+    fallback = (oauth.get("subscriptionType") or "").upper()
+    if time.time() - _PLAN_FAILED.get(key, 0) < PLAN_RETRY:
+        return fallback
+    try:
+        org = _http(PROFILE_URL, token).get("organization") or {}
+        plan = (org.get("organization_type") or "").removeprefix("claude_").upper()
+        if not plan:
+            raise ValueError("organization_type 없음")
+    except Exception as e:  # noqa: BLE001
+        log.info("요금제 조회 실패 (%s), 저장된 값 사용", e)
+        _PLAN_FAILED[key] = time.time()
+        return fallback
+    _PLANS[key] = plan
+    return plan
+
+
 def fetch_account(acc, allow_refresh=True):
     """계정 하나 조회. {name, plan, limits, breakdown, spend} 또는 {name, error[, retry]}."""
     out = {"name": acc["name"]}
@@ -89,7 +118,8 @@ def fetch_account(acc, allow_refresh=True):
                     raise
                 fresh = _refresh_token(cred_path, token)
             usage = _http(USAGE_URL, fresh)
-        out["plan"] = (oauth.get("subscriptionType") or "").upper()
+            token = fresh
+        out["plan"] = _plan(cred_path, token, oauth)
         out["limits"] = core.parse_limits(usage)
         out["breakdown"] = core.parse_breakdown(usage)
         out["spend"] = core.parse_spend(usage)
