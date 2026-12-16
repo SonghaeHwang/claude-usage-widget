@@ -237,3 +237,30 @@ def test_spark_points_scales_and_filters():
             {"t": -10, "a": "A", "v": {"session": 9}}, {"t": 70, "a": "A", "v": {}}, "garbage"]
     assert core.spark_points(hist, "A", "session", 100, 100, 200, 10) == [(0.0, 10.0), (100.0, 5.0), (200.0, 0.0)]
     assert core.spark_points(hist, "B", "session", 100, 100, 200, 10) == []
+
+
+# ── Codex(ChatGPT) ──
+
+CODEX_USAGE = {"plan_type": "plus", "rate_limit": {
+    "primary_window": {"used_percent": 4, "limit_window_seconds": 18000, "reset_at": 1797420492},
+    "secondary_window": {"used_percent": 1.5, "limit_window_seconds": 604800, "reset_at": 1798007292}}}
+
+
+def test_parse_codex_limits_maps_windows():
+    rows = core.parse_codex_limits(CODEX_USAGE)
+    assert [(r["key"], r["label"], r["pct"], r["window"]) for r in rows] == [
+        ("session", "5시간", 4.0, "session"), ("weekly_all", "7일", 1.5, "weekly")]
+    assert core._dt(rows[0]["resets_at"]).timestamp() == 1797420492
+
+
+def test_parse_codex_limits_tolerates_missing_and_unknown():
+    assert core.parse_codex_limits({}) == []
+    assert core.parse_codex_limits({"rate_limit": {"primary_window": None}}) == []
+    rows = core.parse_codex_limits({"rate_limit": {"primary_window": {"used_percent": 9,
+                                                                       "limit_window_seconds": 86400}}})
+    assert rows[0]["label"] == "1일" and rows[0]["resets_at"] is None and rows[0]["window"] is None
+
+
+def test_codex_plan():
+    assert core.codex_plan(CODEX_USAGE) == "GPT PLUS"
+    assert core.codex_plan({}) == "GPT"

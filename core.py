@@ -113,6 +113,46 @@ def parse_limits(usage):
     return rows
 
 
+def _window_label(seconds):
+    """한도 창 길이(초) → (키, 표시 이름, window). 5시간·7일이 아니면 길이로 이름을 짓는다."""
+    s = int(_num(seconds))
+    if s == WINDOW_SEC["session"]:
+        return "session", "5시간", "session"
+    if s == WINDOW_SEC["weekly"]:
+        return "weekly_all", "7일", "weekly"
+    if s and s % 86400 == 0:
+        return f"window:{s}", f"{s // 86400}일", None
+    if s and s % 3600 == 0:
+        return f"window:{s}", f"{s // 3600}시간", None
+    return None
+
+
+def parse_codex_limits(usage):
+    """Codex(ChatGPT) 사용량 응답 → 한도 행 목록 (parse_limits 와 같은 꼴)."""
+    rl = usage.get("rate_limit") if isinstance(usage, dict) else None
+    if not isinstance(rl, dict):
+        return []
+    rows = []
+    for field in ("primary_window", "secondary_window"):
+        w = rl.get(field)
+        if not isinstance(w, dict):
+            continue
+        named = _window_label(w.get("limit_window_seconds"))
+        if not named:
+            continue
+        key, label, window = named
+        reset = _num(w.get("reset_at"))
+        rows.append({"key": key, "label": label, "pct": _num(w.get("used_percent")),
+                     "resets_at": datetime.fromtimestamp(reset, timezone.utc).isoformat() if reset else None,
+                     "window": window})
+    return rows
+
+
+def codex_plan(usage):
+    plan = usage.get("plan_type") if isinstance(usage, dict) else None
+    return f"GPT {plan.upper()}" if isinstance(plan, str) and plan else "GPT"
+
+
 def parse_breakdown(usage):
     """7일 사용처 분해 → [(이름, %)] 0% 초과만, 큰 순서."""
     bd = usage.get("seven_day_breakdown") if isinstance(usage, dict) else None

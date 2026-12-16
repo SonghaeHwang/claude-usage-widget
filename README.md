@@ -61,6 +61,16 @@ build.bat
 갱신하면 한쪽이 재로그인해야 할 수 있다. 걱정되면 설정에서
 "만료된 토큰을 위젯이 직접 갱신" 을 끈다(그러면 만료 시 Claude Code 를 한 번 실행해야 한다).
 
+### 계정 종류 (`accounts.json` 의 `kind`)
+
+| kind | 예 | 설명 |
+|---|---|---|
+| (없음) | `{"name": "개인", "dir": "C:\\Users\\me\\.claude"}` | 이 PC 의 Claude Code 설정 폴더 |
+| `codex` | `{"name": "GPT", "dir": "C:\\Users\\me\\.codex", "kind": "codex"}` | ChatGPT 구독(Codex CLI). `auth.json` 을 읽고 만료 시 갱신 |
+| `ssh` | `{"name": "SSH", "kind": "ssh", "host": "mlops", "dir": "~/.claude"}` | SSH 서버의 Claude Code. 키 인증 필요, 토큰은 읽기만 하고 갱신·저장하지 않음 |
+
+GPT 계정은 트레이 메뉴 "GPT(Codex) 계정 추가…" 로도 넣을 수 있다.
+
 사용량은 비공식 API 로 조회하므로 응답 형식이 바뀌면 일부 항목이 보이지 않을 수 있다.
 
 ## 테스트

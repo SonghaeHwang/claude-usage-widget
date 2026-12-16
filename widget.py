@@ -325,7 +325,8 @@ class App:
             )))
         if items:
             items.append(pystray.Menu.SEPARATOR)
-        items.append(pystray.MenuItem("계정 추가…", ev("add")))
+        items.append(pystray.MenuItem("Claude 계정 추가…", ev("add")))
+        items.append(pystray.MenuItem("GPT(Codex) 계정 추가…", ev("add_codex")))
         items.append(pystray.MenuItem("계정 목록 파일 열기", lambda: os.startfile(storage.path("accounts.json"))))
         return items
 
@@ -340,7 +341,7 @@ class App:
                     self.root.destroy()
                     return
                 try:
-                    {"toggle": self.toggle, "refresh": self.refresh, "add": self.add_account,
+                    {"toggle": self.toggle, "refresh": self.refresh, "add": self.add_account, "add_codex": self.add_codex_account,
                      "done": self._on_fetched, "settings": self.open_settings,
                      "rename": self.rename_account, "move": self.move_account,
                      "remove": self.remove_account}[ev](*args)
@@ -601,6 +602,37 @@ class App:
             messagebox.showinfo(
                 "계정 추가",
                 "새 터미널에서 Claude Code가 열립니다.\n추가할 계정으로 로그인한 뒤 터미널을 닫고,\n위젯에서 새로고침(⟳)을 누르세요.",
+                parent=self.root)
+        finally:
+            self.dialog_open = False
+
+    def add_codex_account(self):
+        """ChatGPT 구독(Codex) 계정 추가. 첫 계정은 기본 Codex 폴더(~/.codex 또는 CODEX_HOME)를 쓰고,
+        이미 쓰고 있으면 전용 폴더를 만들어 codex login 으로 로그인하게 한다."""
+        self.dialog_open = True
+        try:
+            name = simpledialog.askstring("GPT 계정 추가", "계정 이름 (예: GPT, GPT 회사):",
+                                          initialvalue="GPT", parent=self.root)
+            if not name or not name.strip():
+                return
+            name = name.strip()
+            accounts = storage.load_accounts()
+            if any(a["name"] == name for a in accounts):
+                messagebox.showerror("GPT 계정 추가", "이미 있는 이름입니다.", parent=self.root)
+                return
+            default = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+            used = {str(Path(a["dir"]).expanduser()) for a in accounts if a.get("kind") == "codex"}
+            if (default / "auth.json").exists() and str(default) not in used:
+                self._accounts_changed(accounts + [{"name": name, "dir": str(default), "kind": "codex"}])
+                return
+            cfg = storage.path("accounts") / ("codex_" + re.sub(r"[^\w\-]+", "_", name))
+            cfg.mkdir(parents=True, exist_ok=True)
+            self._accounts_changed(accounts + [{"name": name, "dir": str(cfg), "kind": "codex"}])
+            env = dict(os.environ, CODEX_HOME=str(cfg))
+            subprocess.Popen(["cmd", "/c", "start", "Codex 로그인 - " + name, "cmd", "/k", "codex", "login"], env=env)
+            messagebox.showinfo(
+                "GPT 계정 추가",
+                "새 터미널에서 Codex 로그인이 열립니다.\n추가할 ChatGPT 계정으로 로그인한 뒤 터미널을 닫고,\n위젯에서 새로고침(⟳)을 누르세요.",
                 parent=self.root)
         finally:
             self.dialog_open = False

@@ -211,3 +211,107 @@ def test_fetch_missing_or_invalid_credentials(tmp_path, monkeypatch):
     assert api.fetch_account({"name": "x", "dir": str(cfg)})["error"] == "구독 계정 로그인이 아님"
     acc, _ = make_account(tmp_path)
     assert api.fetch_account(acc)["error"] == "응답 형식을 알 수 없음"
+
+
+# ── Codex ──
+
+def _jwt(exp):
+    import base64
+    body = base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    return f"h.{body}.s"
+
+
+def make_codex(tmp_path, expires_in=3600):
+    cfg = tmp_path / "codex"
+    cfg.mkdir()
+    auth = {"auth_mode": "chatgpt", "OPENAI_API_KEY": None, "last_refresh": "x",
+            "tokens": {"access_token": _jwt(time.time() + expires_in), "refresh_token": "r1",
+                       "id_token": "i1", "account_id": "acct"}}
+    (cfg / "auth.json").write_text(json.dumps(auth), encoding="utf-8")
+    return {"name": "GPT", "dir": str(cfg), "kind": "codex"}, cfg / "auth.json"
+
+
+CODEX_USAGE = {"plan_type": "plus", "rate_limit": {
+    "primary_window": {"used_percent": 4, "limit_window_seconds": 18000, "reset_at": 1797420492}}}
+
+
+def test_codex_valid_token(tmp_path, monkeypatch):
+    acc, _ = make_codex(tmp_path)
+    calls = []
+    monkeypatch.setattr(api, "_http_codex",
+                        lambda url, token=None, account_id=None, body=None: calls.append((url, account_id)) or CODEX_USAGE)
+    r = api.fetch_account(acc)
+    assert calls == [(api.CODEX_USAGE_URL, "acct")]
+    assert r["plan"] == "GPT PLUS" and r["limits"][0]["pct"] == 4.0 and "error" not in r
+
+
+def test_codex_expired_token_refreshes_and_keeps_fields(tmp_path, monkeypatch):
+    acc, path = make_codex(tmp_path, expires_in=-10)
+    new = _jwt(time.time() + 3600)
+
+    def fake(url, token=None, account_id=None, body=None):
+        if url == api.CODEX_TOKEN_URL:
+            assert body["refresh_token"] == "r1" and body["client_id"] == api.CODEX_CLIENT_ID
+            return {"access_token": new, "refresh_token": "r2"}
+        assert token == new
+        return CODEX_USAGE
+
+    monkeypatch.setattr(api, "_http_codex", fake)
+    assert "error" not in api.fetch_account(acc)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["tokens"]["access_token"] == new and saved["tokens"]["refresh_token"] == "r2"
+    assert saved["tokens"]["id_token"] == "i1" and saved["tokens"]["account_id"] == "acct"
+    assert saved["auth_mode"] == "chatgpt" and saved["last_refresh"] != "x"
+
+
+def test_codex_expired_without_refresh_permission(tmp_path, monkeypatch):
+    acc, path = make_codex(tmp_path, expires_in=-10)
+    before = path.read_text(encoding="utf-8")
+    monkeypatch.setattr(api, "_http_codex", lambda *a, **k: pytest.fail("network"))
+    r = api.fetch_account(acc, allow_refresh=False)
+    assert "만료" in r["error"] and path.read_text(encoding="utf-8") == before
+
+
+def test_codex_not_logged_in(tmp_path):
+    r = api.fetch_account({"name": "GPT", "dir": str(tmp_path / "none"), "kind": "codex"})
+    assert "로그인" in r["error"]
+
+
+# ── SSH 서버의 Claude ──
+
+def _ssh_creds(expires_in=3600):
+    return json.dumps({"claudeAiOauth": {"accessToken": "remote", "refreshToken": "r",
+                                         "subscriptionType": "max",
+                                         "expiresAt": int((time.time() + expires_in) * 1000)}})
+
+
+SSH_ACC = {"name": "mlops", "kind": "ssh", "host": "mlops", "dir": "~/.claude"}
+
+
+def test_ssh_reads_remote_creds_and_never_refreshes(monkeypatch):
+    seen = []
+    monkeypatch.setattr(api, "_ssh_read", lambda host, path: seen.append((host, path)) or _ssh_creds())
+    calls = fake_http(monkeypatch, lambda url, token, body: USAGE)
+    r = api.fetch_account(SSH_ACC)
+    assert seen == [("mlops", "~/.claude/.credentials.json")]
+    assert calls == [(api.USAGE_URL, "remote")] and r["limits"][0]["pct"] == 13.0 and r["plan"] == "MAX"
+
+
+def test_ssh_expired_token_reports_without_network(monkeypatch):
+    monkeypatch.setattr(api, "_ssh_read", lambda host, path: _ssh_creds(-10))
+    calls = fake_http(monkeypatch, lambda *a: USAGE)
+    r = api.fetch_account(SSH_ACC)
+    assert "서버" in r["error"] and calls == []
+
+
+def test_ssh_connection_failure_is_retried(monkeypatch):
+    def boom(host, path):
+        raise ConnectionError("refused")
+    monkeypatch.setattr(api, "_ssh_read", boom)
+    r = api.fetch_account(SSH_ACC)
+    assert r["error"] == "네트워크 오류" and r["retry"]
+
+
+def test_remote_path_quoting():
+    assert api._remote_path("~/.claude-work1/.credentials.json") == "~/.claude-work1/.credentials.json"
+    assert api._remote_path("~/a b/x") == "~/'a b/x'"
