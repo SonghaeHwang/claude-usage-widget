@@ -15,6 +15,7 @@ DEFAULT_SETTINGS = {
     "notify_reset": True,
     "alert_thresholds": [80, 95],
     "token_refresh": True,
+    "reorder": False,  # 팝업에 계정 순서 변경 버튼(▲▼) 표시
 }
 
 
@@ -32,7 +33,7 @@ def normalize_settings(raw):
         out["theme"] = raw["theme"]
     if raw.get("icon_mode") in ICON_MODES:
         out["icon_mode"] = raw["icon_mode"]
-    for key in ("notify", "notify_reset", "token_refresh"):
+    for key in ("notify", "notify_reset", "token_refresh", "reorder"):
         if isinstance(raw.get(key), bool):
             out[key] = raw[key]
     ths = raw.get("alert_thresholds")
@@ -331,13 +332,51 @@ def rename_account(accounts, old, new):
     return out
 
 
+# 서비스 순서: Claude → GPT(Codex) → Gemini → 그 밖. 같은 서비스 안에서는 사용자가 정한 순서를 지킨다.
+PROVIDER_ORDER = ("claude", "codex", "gemini")
+
+
+def provider(acc):
+    """계정의 서비스. kind 가 없거나 ssh 면 Claude (SSH 는 서버의 Claude Code 계정)."""
+    kind = acc.get("kind")
+    return "claude" if kind in (None, "", "ssh") else kind
+
+
+def _rank(acc):
+    p = provider(acc)
+    return PROVIDER_ORDER.index(p) if p in PROVIDER_ORDER else len(PROVIDER_ORDER)
+
+
+def sort_accounts(accounts):
+    """서비스 순서대로 정렬(안정 정렬). 모르는 서비스는 맨 뒤."""
+    return sorted(accounts, key=_rank)
+
+
+def insert_account(accounts, acc):
+    """새 계정을 서비스 순서에 맞는 자리(같은 서비스 묶음의 끝)에 넣는다.
+    기존 계정의 순서는 건드리지 않는다 (사용자가 위/아래로 바꾼 순서를 지킨다)."""
+    out = [dict(a) for a in accounts]
+    j = max([k + 1 for k, a in enumerate(out) if _rank(a) <= _rank(acc)] or [0])
+    out.insert(j, dict(acc))
+    return out
+
+
 def move_account(accounts, name, delta):
-    """delta 만큼 위(-)/아래(+)로. 범위를 벗어나면 끝에 멈춘다."""
+    """delta 만큼 위(-)/아래(+)로. 서비스와 상관없이 움직이고, 범위를 벗어나면 끝에 멈춘다."""
     i = _index(accounts, name)
     j = min(max(i + delta, 0), len(accounts) - 1)
     out = [dict(a) for a in accounts]
     out.insert(j, out.pop(i))
     return out
+
+
+RESET_SOON_SEC = 24 * 3600
+
+
+def reset_soon(iso, now=None, within=RESET_SOON_SEC):
+    """리셋까지 within 초 이하로 남았으면 True (이미 지났어도 True). 시각을 모르면 False."""
+    t = _dt(iso)
+    return t is not None and (t - _now(now)).total_seconds() <= within
 
 
 def remove_account(accounts, name):

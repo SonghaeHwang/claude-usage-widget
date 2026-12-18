@@ -392,7 +392,7 @@ class App:
 
     def _on_fetched(self, results):
         self.fetching = False
-        self.results = results
+        self.results = results = self._in_account_order(results)  # 조회 중에 순서를 바꿨을 수 있다
         self.last_fetch = time.time()
         ok = [r for r in results if "error" not in r]
 
@@ -516,8 +516,20 @@ class App:
             y += px(11)
             _, bb = text(x0, y, r["name"], font=("Malgun Gothic", 10, "bold"))
             mid = (bb[1] + bb[3]) // 2
+            ax = bb[2] + px(8)
             if r.get("plan"):
-                text(bb[2] + px(8), mid, r["plan"], pal["ok"], ("Segoe UI", 8, "bold"), "w")
+                _, pbb = text(ax, mid, r["plan"], pal["ok"], ("Segoe UI", 8, "bold"), "w")
+                ax = pbb[2] + px(8)
+            # ▲▼: 설정의 '계정 순서 변경'을 켰을 때만. 맨 위의 ▲, 맨 아래의 ▼ 는 흐리게 두고 누를 수 없다.
+            if self.settings["reorder"]:
+                i_row = rows.index(r)
+                for sym, delta, ok in (("▲", -1, i_row > 0), ("▼", 1, i_row < len(rows) - 1)):
+                    arrow, abb = text(ax, mid, sym, DIM if ok else pal["field_line"], ("Segoe UI Symbol", 8), "w")
+                    if ok:
+                        c.tag_bind(arrow, "<Button-1>", lambda e, n=r["name"], d=delta: self.move_in_popup(n, d))
+                        c.tag_bind(arrow, "<Enter>", lambda e: c.config(cursor="hand2"))
+                        c.tag_bind(arrow, "<Leave>", lambda e: c.config(cursor=""))
+                    ax = abb[2] + px(4)
             # 5시간 한도의 최근 24시간 추이
             sw, sh = px(72), px(14)
             pts = core.spark_points(self.history, r["name"], "session", now_ts, SPARK_SPAN, sw, sh)
@@ -539,8 +551,11 @@ class App:
                     _, bb = text(x0, y + px(9), lim["label"])
                     mid = (bb[1] + bb[3]) // 2
                     text(pct_x, mid, f"{pct:.0f}%", color, ("Segoe UI", 10, "bold"), "w")
-                    text(x1, mid, core.fmt_reset(lim["resets_at"], lim["window"] == "weekly"),
-                         DIM, ("Malgun Gothic", 8), "e")
+                    weekly = lim["window"] == "weekly"
+                    soon = weekly and core.reset_soon(lim["resets_at"])  # 7일 한도 리셋이 24시간 이내
+                    text(x1, mid, core.fmt_reset(lim["resets_at"], weekly),
+                         pal["bad"] if soon else DIM, ("Malgun Gothic", 8, "bold") if soon else ("Malgun Gothic", 8),
+                         "e")
                     y = bb[3] + px(5)
                     bar_h = px(6)
                     shapes.append(("bar", (x0, y, x1, y + bar_h), pal["track"]))
@@ -595,7 +610,7 @@ class App:
             slug = re.sub(r"[^\w\-]+", "_", name)
             cfg = storage.path("accounts") / slug
             cfg.mkdir(parents=True, exist_ok=True)
-            self._accounts_changed(accounts + [{"name": name, "dir": str(cfg)}])
+            self._accounts_changed(core.insert_account(accounts, {"name": name, "dir": str(cfg)}))
             # 이 계정 전용 설정 폴더로 Claude Code를 띄워 로그인하게 한다
             env = dict(os.environ, CLAUDE_CONFIG_DIR=str(cfg))
             subprocess.Popen(["cmd", "/c", "start", "Claude 로그인 - " + name, "cmd", "/k", "claude"], env=env)
@@ -623,11 +638,11 @@ class App:
             default = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
             used = {str(Path(a["dir"]).expanduser()) for a in accounts if a.get("kind") == "codex"}
             if (default / "auth.json").exists() and str(default) not in used:
-                self._accounts_changed(accounts + [{"name": name, "dir": str(default), "kind": "codex"}])
+                self._accounts_changed(core.insert_account(accounts, {"name": name, "dir": str(default), "kind": "codex"}))
                 return
             cfg = storage.path("accounts") / ("codex_" + re.sub(r"[^\w\-]+", "_", name))
             cfg.mkdir(parents=True, exist_ok=True)
-            self._accounts_changed(accounts + [{"name": name, "dir": str(cfg), "kind": "codex"}])
+            self._accounts_changed(core.insert_account(accounts, {"name": name, "dir": str(cfg), "kind": "codex"}))
             env = dict(os.environ, CODEX_HOME=str(cfg))
             subprocess.Popen(["cmd", "/c", "start", "Codex 로그인 - " + name, "cmd", "/k", "codex", "login"], env=env)
             messagebox.showinfo(
@@ -653,6 +668,19 @@ class App:
     def move_account(self, name, delta):
         self._accounts_changed(core.move_account(storage.load_accounts(), name, delta))
 
+    def move_in_popup(self, name, delta):
+        """팝업의 ▲▼: 다시 조회하지 않고 이미 받은 결과의 순서만 바꿔 다시 그린다."""
+        accounts = core.move_account(storage.load_accounts(), name, delta)
+        storage.save_accounts(accounts)
+        self.accounts = accounts
+        self.results = self._in_account_order(self.results)
+        self.tray.update_menu()
+        self.render()
+
+    def _in_account_order(self, results):
+        order = {a["name"]: i for i, a in enumerate(self.accounts)}
+        return sorted(results, key=lambda r: order.get(r.get("name"), len(order)))
+
     def remove_account(self, name):
         self.dialog_open = True
         try:
@@ -677,14 +705,15 @@ class SettingsPanel:
     """설정 팝오버. 사용량 팝업과 같은 반투명 재질 위에 컨트롤을 직접 그린다."""
 
     TOGGLES = (("notify", "한도에 가까워지면 알림"), ("notify_reset", "알렸던 한도가 리셋되면 알림"),
-               ("token_refresh", "만료된 토큰을 위젯이 직접 갱신"), ("autostart", "Windows 시작 시 자동 실행"))
+               ("token_refresh", "만료된 토큰을 위젯이 직접 갱신"), ("reorder", "계정 순서 변경 (▲▼ 표시)"),
+               ("autostart", "Windows 시작 시 자동 실행"))
 
     def __init__(self, app):
         self.app, self.scale = app, app.scale
         s = app.settings
         self.v = {"theme": s["theme"], "icon_mode": s["icon_mode"], "minutes": max(s["refresh_sec"] // 60, 1),
                   "notify": s["notify"], "notify_reset": s["notify_reset"],
-                  "token_refresh": s["token_refresh"], "autostart": autostart_enabled()}
+                  "token_refresh": s["token_refresh"], "reorder": s["reorder"], "autostart": autostart_enabled()}
         self.error = ""
         self.hits = []       # ((x0, y0, x1, y1), 클릭 시 실행할 함수)
         self.closed = False
@@ -854,7 +883,7 @@ class SettingsPanel:
         app.settings = core.normalize_settings({
             "refresh_sec": v["minutes"] * 60, "theme": v["theme"], "icon_mode": v["icon_mode"],
             "alert_thresholds": ths, "notify": v["notify"], "notify_reset": v["notify_reset"],
-            "token_refresh": v["token_refresh"],
+            "token_refresh": v["token_refresh"], "reorder": v["reorder"],
         })
         storage.save_settings(app.settings)
         set_autostart(v["autostart"])

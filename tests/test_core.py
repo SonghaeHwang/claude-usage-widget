@@ -202,6 +202,39 @@ def test_move_account_clamps_at_ends():
     assert names(core.move_account(ACCS, "c", 5)) == ["a", "b", "c"]
 
 
+def test_sort_accounts_by_provider():
+    """Claude(ssh 포함) → GPT → Gemini → 그 밖 순서, 같은 서비스 안에서는 원래 순서."""
+    accs = [{"name": "g", "kind": "codex"}, {"name": "x", "kind": "other"}, {"name": "c1"},
+            {"name": "m", "kind": "gemini"}, {"name": "s", "kind": "ssh"}, {"name": "c2"}]
+    assert [a["name"] for a in core.sort_accounts(accs)] == ["c1", "s", "c2", "g", "m", "x"]
+
+
+def test_move_account_crosses_provider_groups():
+    """위/아래 이동은 서비스와 상관없다 (GPT 를 Claude 계정 위로 올릴 수 있다)."""
+    accs = [{"name": "c1"}, {"name": "c2"}, {"name": "g", "kind": "codex"}]
+    names = lambda xs: [a["name"] for a in xs]  # noqa: E731
+    assert names(core.move_account(accs, "g", -1)) == ["c1", "g", "c2"]
+    assert names(core.move_account(accs, "g", -5)) == ["g", "c1", "c2"]
+
+
+def test_insert_account_goes_to_end_of_its_provider_group():
+    """새 계정은 같은 서비스 묶음의 끝에 들어가고, 기존 순서는 그대로다."""
+    accs = [{"name": "g", "kind": "codex"}, {"name": "c1"}, {"name": "m", "kind": "gemini"}]
+    names = lambda xs: [a["name"] for a in xs]  # noqa: E731
+    assert names(core.insert_account(accs, {"name": "c2"})) == ["g", "c1", "c2", "m"]
+    assert names(core.insert_account(accs, {"name": "g2", "kind": "codex"})) == ["g", "c1", "g2", "m"]
+    assert names(core.insert_account([], {"name": "c"})) == ["c"]
+    assert names(core.insert_account([{"name": "m", "kind": "gemini"}], {"name": "c"})) == ["c", "m"]
+
+
+def test_reset_soon():
+    """24시간 이내(또는 이미 지남)면 True, 그보다 멀거나 모르면 False."""
+    assert core.reset_soon(iso(hours=5), NOW)
+    assert core.reset_soon(iso(hours=-1), NOW)
+    assert not core.reset_soon(iso(days=2), NOW)
+    assert not core.reset_soon(None, NOW)
+
+
 def test_remove_account():
     """삭제는 해당 계정만 빼고, 없는 계정은 ValueError."""
     assert [a["name"] for a in core.remove_account(ACCS, "b")] == ["a", "c"]
@@ -214,6 +247,7 @@ def test_remove_account():
 def test_normalize_settings_defaults_and_clamping():
     """없는 값은 기본값, 범위를 벗어난 주기는 60~3600 으로 자르고 잘못된 값은 버린다."""
     assert core.normalize_settings(None) == core.DEFAULT_SETTINGS
+    assert core.DEFAULT_SETTINGS["reorder"] is False and core.normalize_settings({"reorder": True})["reorder"] is True
     s = core.normalize_settings({"refresh_sec": 5, "theme": "pink", "icon_mode": "plain", "notify": "yes",
                                  "alert_thresholds": [95, 80, 80, 0, 101, "x", True]})
     assert s["refresh_sec"] == 60 and s["theme"] == "auto" and s["icon_mode"] == "plain"
