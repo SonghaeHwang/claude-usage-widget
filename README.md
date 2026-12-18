@@ -15,7 +15,7 @@ Windows 작업 표시줄 트레이에서 Claude 사용량을 보여 주는 위�
 
 ```
 uv sync
-start.bat
+start.vbs      # 창 없이 실행 (start.bat 은 cmd 창이 잠깐 뜬다)
 ```
 
 이미 실행 중이면 두 번째 실행은 조용히 종료된다.

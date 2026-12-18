@@ -552,7 +552,8 @@ class App:
                     mid = (bb[1] + bb[3]) // 2
                     text(pct_x, mid, f"{pct:.0f}%", color, ("Segoe UI", 10, "bold"), "w")
                     weekly = lim["window"] == "weekly"
-                    soon = weekly and core.reset_soon(lim["resets_at"])  # 7일 한도 리셋이 24시간 이내
+                    # 7일 한도 리셋이 24시간 이내면 강조. 이미 100% 면 강조하지 않는다.
+                    soon = weekly and pct < 100 and core.reset_soon(lim["resets_at"])
                     text(x1, mid, core.fmt_reset(lim["resets_at"], weekly),
                          pal["bad"] if soon else DIM, ("Malgun Gothic", 8, "bold") if soon else ("Malgun Gothic", 8),
                          "e")
