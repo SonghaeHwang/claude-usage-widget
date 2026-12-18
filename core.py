@@ -247,9 +247,18 @@ def forecast(pct, resets_at, window, now=None):
 
 
 def max_pct(results):
-    """조회에 성공한 모든 계정·한도 중 최댓값. 성공한 계정이 없으면 None."""
-    vals = [lim["pct"] for r in results if r and "error" not in r for lim in r.get("limits", [])]
-    return max(vals) if vals else None
+    """조회에 성공한 계정·한도 중 최댓값. 성공한 계정이 없으면 None.
+
+    7일 한도(weekly_all)를 다 쓴 계정은 더 쓸 수 없으므로 빼고, 남은 계정 중 가장 높은 값을 보여 준다.
+    모든 계정이 7일 한도를 다 썼으면 100.
+    """
+    ok = [r for r in results if r and "error" not in r and r.get("limits")]
+    if not ok:
+        return None
+    usable = [r for r in ok if not any(lim["key"] == "weekly_all" and lim["pct"] >= 100 for lim in r["limits"])]
+    if not usable:
+        return 100.0
+    return max(lim["pct"] for r in usable for lim in r["limits"])
 
 
 def _short(lim):

@@ -118,6 +118,10 @@ def test_max_pct_and_tooltip():
     results = [{"name": "A", "limits": core.parse_limits(USAGE)}, {"name": "B", "error": "네트워크 오류"}]
     assert core.max_pct(results) == 31.0
     assert core.max_pct([{"name": "B", "error": "x"}]) is None
+    # 7일 한도를 다 쓴 계정은 빼고 다른 계정 중 최댓값을 보여 준다
+    done = {"name": "S", "limits": [{"key": "weekly_all", "pct": 100.0}, {"key": "weekly_scoped:Fable", "pct": 0.0}]}
+    assert core.max_pct(results + [done]) == 31.0
+    assert core.max_pct([done]) == 100.0
     tip = core.tooltip(results)
     assert "A: 5h 13% · 7d 20% · Fable 31%" in tip and "B: 네트워크 오류" in tip
     assert len(core.tooltip([{"name": "가" * 200, "error": "x"}])) == 127
